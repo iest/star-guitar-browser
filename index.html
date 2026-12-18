@@ -13,9 +13,12 @@
 #choose input::placeholder { color:#bdc7c3 }
 #panel a { color:#d3e5dc; text-decoration:none; margin-right:auto }
 #panel .row { font-size:13px }
+#unsupported { line-height:1.45; padding-top:10px }
+#unsupported b { font-size:17px }
+#tryCapture { width:100%; color:#d3e5dc }
 #guide { color:#d3e5dc; font-size:14px; line-height:1.45; margin:10px 0 }
 #guide:empty { display:none }
-#capture { background:#d5f6da; color:#102515; font-weight:600; width:100%; border-radius:10px }
+#capture, #pickFile { background:#d5f6da; color:#102515; font-weight:600; width:100%; border-radius:10px }
 #panel:has(#track[hidden]):has(#guide:empty) { display:none }
 #device,#calibrate,#mic { display:none!important }
 body.listening #sensitivity { display:none }
@@ -34,6 +37,12 @@ body.listening #sensitivity { display:none }
         <a target="_blank" rel="noopener">Open on YouTube ↗</a>
         <button id="copy">Copy link</button><button id="clear">Close</button>
       </div>
+    </div>
+    <div id="unsupported" hidden>
+      <b>Tab audio may be unavailable</b>
+      <p>This browser doesn’t report tab audio support. For YouTube, open this link in desktop Chrome or Edge. You can also open an audio file here.</p>
+      <button id="pickFile">Open audio file</button>
+      <button id="tryCapture">Try sharing anyway</button>
     </div>
     <p id="guide" role="status"></p>
     <button id="capture" disabled>Share tab audio</button>
@@ -111,15 +120,26 @@ function controls() {
   $('#open').after(toggle)
   toggle.onclick = () => { panel.hidden = !panel.hidden }
   panel.onkeydown = event => event.stopPropagation()
-  const supported = !!navigator.mediaDevices?.getDisplayMedia
+  // Screen capture alone does not imply audio support. These are hints only.
+  const devices = navigator.mediaDevices
+  const constraints = devices?.getSupportedConstraints?.() || {}
+  const canPrompt = typeof devices?.getDisplayMedia === 'function'
+  const likelyAudio = canPrompt && (constraints.suppressLocalAudioPlayback || constraints.restrictOwnAudio)
+  $('#pickFile').onclick = () => $('#open').click()
+  $('#tryCapture').hidden = !canPrompt
+  $('#tryCapture').onclick = () => capture.click()
   const help = 'Use desktop Chrome or Edge for tab audio. You can also open an audio file below.'
   const active = () => mic.getAttribute('aria-pressed') === 'true'
   function sync() {
-    capture.disabled = !supported || mic.disabled
+    const showWarning = !likelyAudio && !active()
+    $('#unsupported').hidden = !showWarning
+    capture.hidden = showWarning
+    capture.disabled = !canPrompt || mic.disabled
+    $('#tryCapture').disabled = capture.disabled
     capture.textContent = active() ? 'Stop sharing' : 'Share tab audio'
     if (!active()) stop()
     if (active()) guide.textContent = 'Listening to the shared tab. Play the video with sound on.'
-    else guide.textContent = !supported ? help : $('#track').hidden
+    else guide.textContent = showWarning ? '' : $('#track').hidden
       ? 'Paste a YouTube link or share a tab playing music. Enable “Share tab audio” in the picker.'
       : 'Play the video on YouTube. Return here, choose its tab and enable “Share tab audio”.'
   }
@@ -128,6 +148,7 @@ function controls() {
   capture.onclick = async () => {
     if (active()) { mic.click(); return }
     capture.disabled = true
+    $('#tryCapture').disabled = true
     try {
       const selected = await navigator.mediaDevices.getDisplayMedia({
         video:{displaySurface:'browser'}, audio:{suppressLocalAudioPlayback:false},
@@ -137,7 +158,9 @@ function controls() {
       const video = selected.getVideoTracks()[0]
       if (!audio || video?.getSettings().displaySurface !== 'browser') {
         selected.getTracks().forEach(t => t.stop())
-        guide.textContent = 'Select a browser tab and tick “Share tab audio” to try again.'
+        guide.textContent = !audio
+          ? 'No audio was shared. Select a tab with “Share tab audio” enabled, or use desktop Chrome or Edge.'
+          : 'Choose a browser tab instead of a window or screen.'
         return
       }
       // Never render, record or send the captured picture.
@@ -146,7 +169,7 @@ function controls() {
       mic.click()
     } catch (error) {
       guide.textContent = error.name === 'NotAllowedError' ? 'Sharing cancelled. Choose a tab with audio to start.' : help
-    } finally { capture.disabled = false }
+    } finally { capture.disabled = mic.disabled; $('#tryCapture').disabled = mic.disabled }
   }
   function showTrack() {
     const id = location.hash.match(/^#yt=([\w-]{11})$/)?.[1]
