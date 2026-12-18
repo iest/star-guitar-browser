@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Star Guitar · Tab audio</title>
+<link rel="icon" href="data:,">
+<style>body{background:#101211;color:white;font:15px system-ui}#startup{position:fixed;top:45%;width:100%;text-align:center}</style>
+<style id="panelStyle">
+#panel { position:fixed; z-index:2; top:74px; right:4vw; width:min(360px,92vw); padding:14px; border-radius:16px; background:#101716ed; border:1px solid #ffffff30; box-shadow:0 8px 32px #0003; cursor:auto; max-height:calc(100dvh - 166px); overflow:auto }
+#panel [hidden] { display:none }
+#choose,.row { display:flex; gap:12px; align-items:center }
+#choose input { padding:10px; margin:0; min-width:0; border-radius:8px; background:#ffffff10; color:white; border:1px solid #ffffff40; font:inherit; cursor:text }
+#choose input::placeholder { color:#bdc7c3 }
+#panel a { color:#d3e5dc; text-decoration:none; margin-right:auto }
+#panel .row { font-size:13px }
+#guide { color:#d3e5dc; font-size:14px; line-height:1.45; margin:10px 0 }
+#guide:empty { display:none }
+#capture { background:#d5f6da; color:#102515; font-weight:600; width:100%; border-radius:10px }
+#panel:has(#track[hidden]):has(#guide:empty) { display:none }
+#device,#calibrate,#mic { display:none!important }
+body.listening #sensitivity { display:none }
+@media(max-width:600px){ #panel{top:68px} body.listening #open {display:none} }
+</style>
+<body>
+<div id="startup" role="status">Opening Window Seat…</div>
+<template id="controls">
+  <div id="panel">
+    <form id="choose">
+      <input type="url" placeholder="YouTube or audio URL" aria-label="YouTube or audio URL" required>
+      <button>Open</button>
+    </form>
+    <div id="track" hidden>
+      <div class="row">
+        <a target="_blank" rel="noopener">Open on YouTube ↗</a>
+        <button id="copy">Copy link</button><button id="clear">Close</button>
+      </div>
+    </div>
+    <p id="guide" role="status"></p>
+    <button id="capture" disabled>Share tab audio</button>
+  </div>
+</template>
+<script type="module">
+const base = 'https://genmon.github.io/star-guitar/'
+const $ = selector => document.querySelector(selector)
+const absolute = path => new URL(path, base).href
+const moduleURL = code => URL.createObjectURL(new Blob([code], {type:'text/javascript'}))
+
+async function read(url) {
+  const response = await fetch(url)
+  if (!response.ok) throw Error('Window Seat returned ' + response.status)
+  return response.text()
+}
+
+// Scope the input adapter to Window Seat's audio module. Never request a microphone.
+let stream
+function stop() {
+  stream?.getTracks().forEach(track => track.stop())
+  stream = null
+}
+window.tabInput = {
+  async getUserMedia() {
+    if (!stream) throw Error('Choose a tab first.')
+    return stream
+  }
+}
+window.addEventListener('pagehide', stop)
+
+async function boot() {
+  const source = new DOMParser().parseFromString(await read(base), 'text/html')
+  const entry = source.querySelector('script[type=module][src]')
+  const imports = JSON.parse(source.querySelector('script[type=importmap]').textContent).imports
+  const findModule = name => absolute(source.querySelector('link[href*="/'+name+'-"]').getAttribute('href'))
+  const pulse = findModule('pulse')
+  const local = findModule('local-video')
+  const [audio, files] = await Promise.all([read(pulse), read(local)])
+  if (!audio.includes('navigator.mediaDevices') || !source.querySelector('#mic')) {
+    throw Error('Window Seat changed its audio input.')
+  }
+  imports[pulse] = moduleURL(audio.replaceAll('navigator.mediaDevices','window.tabInput')
+    .replaceAll('import.meta.url', JSON.stringify(pulse)))
+  // A module worker needs a same-origin entry point. Its imports can use CORS.
+  const worker = files.match(/"(worker-[\w-]+\.js)"/)?.[1]
+  if (!worker) throw Error('Missing analysis worker.')
+  const bootstrap = moduleURL('import ' + JSON.stringify(new URL(worker,local).href))
+  imports[local] = moduleURL(files.replace(worker,bootstrap)
+    .replaceAll('import.meta.url', JSON.stringify(local))
+    .replaceAll('"./pulse-', '"'+base+'assets/pulse-'))
+  const map = document.createElement('script')
+  map.type = 'importmap'
+  map.textContent = JSON.stringify({imports})
+  document.head.append(map)
+  for (const style of source.querySelectorAll('style,link[rel=stylesheet]')) {
+    if (style.hasAttribute('href')) style.href = absolute(style.getAttribute('href'))
+    document.head.append(style)
+  }
+  document.head.append($('#panelStyle'))
+  source.body.querySelectorAll('script').forEach(s => s.remove())
+  source.body.querySelectorAll('a[href]').forEach(a => a.href = absolute(a.getAttribute('href')))
+  const panel = $('#controls').content
+  document.body.replaceChildren(...source.body.children, panel)
+  await import(absolute(entry.getAttribute('src')))
+  controls()
+}
+
+function controls() {
+  const panel = $('#panel'), guide = $('#guide'), mic = $('#mic'), capture = $('#capture')
+  const field = $('#choose input')
+  $('#level').setAttribute('aria-label','Tab audio level in dB')
+  const toggle = document.createElement('button')
+  toggle.textContent = 'YouTube'
+  $('#open').after(toggle)
+  toggle.onclick = () => { panel.hidden = !panel.hidden }
+  panel.onkeydown = event => event.stopPropagation()
+  const supported = !!navigator.mediaDevices?.getDisplayMedia
+  const help = 'Use desktop Chrome or Edge for tab audio. You can also open an audio file below.'
+  const active = () => mic.getAttribute('aria-pressed') === 'true'
+  function sync() {
+    capture.disabled = !supported || mic.disabled
+    capture.textContent = active() ? 'Stop sharing' : 'Share tab audio'
+    if (!active()) stop()
+    if (active()) guide.textContent = 'Listening to the shared tab. Play the video with sound on.'
+    else guide.textContent = !supported ? help : $('#track').hidden
+      ? 'Paste a YouTube link or share a tab playing music. Enable “Share tab audio” in the picker.'
+      : 'Play the video on YouTube. Return here, choose its tab and enable “Share tab audio”.'
+  }
+  new MutationObserver(sync).observe(mic, {attributes:true,attributeFilter:['disabled','aria-pressed']})
+  sync()
+  capture.onclick = async () => {
+    if (active()) { mic.click(); return }
+    capture.disabled = true
+    try {
+      const selected = await navigator.mediaDevices.getDisplayMedia({
+        video:{displaySurface:'browser'}, audio:{suppressLocalAudioPlayback:false},
+        selfBrowserSurface:'exclude', systemAudio:'exclude'
+      })
+      const audio = selected.getAudioTracks()[0]
+      const video = selected.getVideoTracks()[0]
+      if (!audio || video?.getSettings().displaySurface !== 'browser') {
+        selected.getTracks().forEach(t => t.stop())
+        guide.textContent = 'Select a browser tab and tick “Share tab audio” to try again.'
+        return
+      }
+      // Never render, record or send the captured picture.
+      video.stop()
+      stream = new MediaStream([audio])
+      mic.click()
+    } catch (error) {
+      guide.textContent = error.name === 'NotAllowedError' ? 'Sharing cancelled. Choose a tab with audio to start.' : help
+    } finally { capture.disabled = false }
+  }
+  function showTrack() {
+    const id = location.hash.match(/^#yt=([\w-]{11})$/)?.[1]
+    if (active()) mic.click()
+
+    $('#track').hidden = !id
+    $('#choose').hidden = !!id
+    panel.hidden = false
+    $('#copy').textContent = location.protocol === 'file:' ? 'Copy video URL' : 'Copy link'
+    if (id) {
+      $('#track a').href = 'https://youtu.be/'+id
+    }
+    sync()
+  }
+  $('#choose').onsubmit = async event => {
+    event.preventDefault()
+    const url = new URL(field.value)
+    if (!['https:', 'http:'].includes(url.protocol)) {
+      guide.textContent = 'Use an HTTP or HTTPS address.'
+      return
+    }
+    const host = url.hostname.replace(/^(www|m|music)\./,'')
+    const [,path,part] = url.pathname.split('/')
+    const id = host === 'youtu.be' ? path : ['youtube.com','youtube-nocookie.com'].includes(host)
+      ? path === 'watch' ? url.searchParams.get('v') : ['shorts','live','embed'].includes(path) && part : ''
+    if (!['youtu.be','youtube.com','youtube-nocookie.com'].includes(host)) {
+      const open = $('#choose button')
+      open.disabled = true
+      guide.textContent = 'Loading audio…'
+      try {
+        const response = await fetch(url, {credentials:'omit',referrerPolicy:'no-referrer'})
+        if (!response.ok || response.headers.get('content-type')?.startsWith('text/')) throw Error()
+        const blob = await response.blob()
+        const transfer = new DataTransfer()
+        transfer.items.add(new File([blob],url.pathname.split('/').pop() || 'Track',{type:blob.type}))
+        const picker = $('input[type=file]')
+        picker.files = transfer.files
+        picker.dispatchEvent(new Event('change',{bubbles:true}))
+        panel.hidden = true
+        sync()
+      } catch {
+        guide.textContent = 'Use a direct file link that permits browser access, or choose Open audio.'
+      } finally { open.disabled = false }
+      return
+    }
+    if (!/^[\w-]{11}$/.test(id)) { guide.textContent = 'Paste a link to one YouTube video.'; return }
+    location.hash = 'yt='+id
+  }
+  const localFile = location.protocol === 'file:'
+  $('#copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(localFile ? $('#track a').href : location.href); $('#copy').textContent = 'Copied' }
+    catch { guide.textContent = 'Copy the address from your browser.' }
+  }
+  $('#clear').onclick = () => { field.value = ''; location.hash = '' }
+  $('input[type=file]').addEventListener('change', () => {
+    if (location.hash.startsWith('#yt=')) {
+      history.replaceState(null,'',location.href.split('#')[0])
+      showTrack()
+    }
+    panel.hidden = true
+  },true)
+  window.addEventListener('hashchange', showTrack)
+  showTrack()
+}
+
+boot().catch(error => {
+  console.error(error)
+  const notice = $('#startup') || $('#status')
+  notice.hidden = false
+  notice.textContent = 'Could not load Window Seat. Check your connection and reload. '+error.message
+})
+</script>
+</body>
+</html>
